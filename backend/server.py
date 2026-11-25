@@ -7121,16 +7121,27 @@ def _scadenze_fiscali():
 
 
 LUN_SAB = {0, 1, 2, 3, 4, 5}
-# (nome endpoint cron, ora, minuto, giorni settimana ammessi o None=tutti, funzione)
+# (nome endpoint cron, ora, minuto, giorni settimana ammessi o None=tutti, funzione[, giorno del mese])
 SCHEDULER_JOBS = [
+    ("pdp-fogli-notte", 2, 0, None, contabilita_module.import_pdp_notturno),
+    ("report-ritiri-mensile", 6, 0, None, report_ritiri_module.invia_report_tutti_negozi, 1),
+    ("corrispettivi-mensile", 6, 30, None, contabilita_module.invia_email_mensile_tutti, 1),
     ("daily-digest", 7, 0, None, send_digest_email),
     ("riepilogo-lavorazioni", 8, 0, LUN_SAB, lavorazioni_module.riepilogo_mattutino),
     ("scadenze-fiscali", 8, 0, None, _scadenze_fiscali),
     ("riepilogo-da-sistemare", 8, 0, {0}, automazioni_contabilita_module.riepilogo_settimanale),
+    ("report-commercialisti", 8, 0, None, report_comm_module.invio_mensile, 1),
+    ("promemoria-ade", 8, 0, None, automazioni_contabilita_module.promemoria_ade_primo_mese, 1),
+    ("incentivi-riepilogo-mese", 8, 0, None, incentivi_module.riepilogo_fine_mese, 1),
     ("riparazioni-ferme", 8, 30, None, _avvisi_mattino),
+    ("promemoria-estere-1", 8, 30, None, lambda: estere_module.promemoria(1), 1),
+    ("promemoria-estere-10", 8, 30, None, lambda: estere_module.promemoria(10), 10),
+    ("promemoria-estere-28", 8, 30, None, lambda: estere_module.promemoria(28), 28),
     ("auguri-compleanno", 9, 0, None, _auguri),
+    ("incentivi-classifica", 9, 0, {0}, incentivi_module.invia_classifica_whatsapp),
     ("switcho-48h", 9, 30, LUN_SAB, _switcho),
     ("social-followup", 10, 0, LUN_SAB, social_followup_module.invia_giornaliero),
+    ("incentivi-sollecito-firme", 10, 0, None, incentivi_module.sollecita_firme),
     ("corrispettivi-fine-mese", 18, 0, None, contabilita_module.avviso_fine_mese),
     ("promemoria-registro", 18, 30, LUN_SAB, kpi_module.promemoria_registro),
     ("obiettivi", 19, 0, None, kpi_module.controlla_obiettivi),
@@ -7181,8 +7192,12 @@ async def scheduler_interno_tick() -> None:
     ora = datetime.now(ZoneInfo("Europe/Rome"))
     minuti_ora = ora.hour * 60 + ora.minute
     oggi_utc = datetime.now(timezone.utc).isoformat()[:10]
-    for nome, hh, mm, giorni, fn in SCHEDULER_JOBS:
+    for job in SCHEDULER_JOBS:
+        nome, hh, mm, giorni, fn = job[:5]
+        giorno_mese = job[5] if len(job) > 5 else None
         if giorni is not None and ora.weekday() not in giorni:
+            continue
+        if giorno_mese is not None and ora.day != giorno_mese:
             continue
         if minuti_ora < hh * 60 + mm + 15:
             continue
@@ -7253,12 +7268,29 @@ async def avvisi_annulla_falliti(admin: dict = Depends(require_admin)):
 async def avvisi_scheduler(admin: dict = Depends(require_admin)):
     """Stato dei job giornalieri: chi li ha fatti partire oggi (cron piattaforma o scheduler interno)."""
     out = []
-    for nome, hh, mm, giorni, _ in SCHEDULER_JOBS:
+    for job in SCHEDULER_JOBS:
+        nome, hh, mm, giorni = job[:4]
+        gm = job[5] if len(job) > 5 else None
         m = await db.cron_log.find_one({"job": f"sched:{nome}"}, {"_id": 0})
-        out.append({"job": nome, "orario": f"{hh:02d}:{mm:02d}", "giorni": "lun-sab" if giorni == LUN_SAB else ("lunedì" if giorni == {0} else "tutti"), "ultimo": (m or {}).get("last_run"), "origine": (m or {}).get("origine")})
+        quando = f"il {gm} del mese" if gm else ("lun-sab" if giorni == LUN_SAB else ("lunedì" if giorni == {0} else "tutti i giorni"))
+        out.append({"job": nome, "orario": f"{hh:02d}:{mm:02d}", "giorni": quando, "mensile": bool(gm), "ultimo": (m or {}).get("last_run"), "origine": (m or {}).get("origine")})
     lim = await _limiti_automatici()
     pausa = await db.settings.find_one({"key": "avvisi_pausa_fino"}, {"_id": 0, "value": 1})
-    return {"jobs": out, "limiti": lim, "inviati_oggi": await _conteggio_automatici(datetime.now(timezone.utc).isoformat()[:10]),
+    gate = await db.settings.find_one({"key": "scheduler_interno"}, {"_id": 0, "value": 1})
+    conn = await wa_sessioni_connesse(max_age=0)
+    social = await social_followup_module._settings()
+    stato = {
+        "scheduler_interno": not (gate is not None and gate.get("value") is False),
+        "modalita_test": await wa_dry_run_attivo(),
+        "in_pausa": await avvisi_in_pausa(),
+        "whatsapp_servizio": conn is not None,
+        "whatsapp_connessi": [{"session": s["session"], "nome": (s.get("user") or {}).get("name"), "numero": ((s.get("user") or {}).get("id") or "").split(":")[0]} for s in (conn or [])],
+        "whatsapp_scollegati": [s async for s in db.wa_sessioni_stato.find({"connected": False}, {"_id": 0, "session": 1, "nome": 1, "numero": 1, "disconnected_at": 1})],
+        "social_attivo": bool(social.get("attivo")),
+        "falliti_in_attesa": await db.wa_log.count_documents({"ok": False, "in_corso": {"$ne": True}, "retried_at": {"$in": [None]}}),
+        "loop_interni": ["coda WhatsApp ogni 60 s", "reinvio falliti ogni 5 min", "monitor numeri WhatsApp ogni 5 min", "invito bollette ore 10", "backup", "invii programmati contabilità"],
+    }
+    return {"jobs": out, "stato": stato, "limiti": lim, "inviati_oggi": await _conteggio_automatici(datetime.now(timezone.utc).isoformat()[:10]),
             "ultima_ora": await _conteggio_automatici((datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()), "pausa_fino": (pausa or {}).get("value") if await avvisi_in_pausa() else None}
 
 app.include_router(api_router)

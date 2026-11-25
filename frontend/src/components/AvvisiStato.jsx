@@ -72,12 +72,23 @@ export default function AvvisiStato() {
       </div>
       {sched && (
         <div className="border-t px-5 py-2 text-[11px]" data-testid="avvisi-scheduler">
-          <p className="mb-1 font-medium text-slate-700">Job giornalieri: chi li ha fatti partire oggi (cron piattaforma o scheduler interno di riserva, che interviene 15 min dopo l'orario)</p>
+          <p className="mb-1 font-medium text-slate-700">Job automatici: chi li ha fatti partire (cron piattaforma o scheduler interno di riserva, che interviene 15 min dopo l'orario)</p>
+          {sched.stato && (
+            <div className="mb-2 flex flex-wrap gap-1.5" data-testid="avvisi-stato-sistema">
+              {[["Scheduler interno", sched.stato.scheduler_interno], ["Servizio WhatsApp", sched.stato.whatsapp_servizio], ["Social follow-up", sched.stato.social_attivo],
+                ["Invio reale (no test)", !sched.stato.modalita_test], ["Avvisi attivi (non in pausa)", !sched.stato.in_pausa]].map(([l, ok]) => (
+                <span key={l} className={`rounded px-2 py-0.5 ${ok ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-800"}`}>{ok ? "✓" : "✗"} {l}</span>
+              ))}
+              <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700">Numeri collegati: {sched.stato.whatsapp_connessi.map((s) => s.nome || s.session.slice(0, 8)).join(", ") || "nessuno"}</span>
+              {sched.stato.whatsapp_scollegati.length > 0 && <span className="rounded bg-rose-50 px-2 py-0.5 text-rose-800">Scollegati: {sched.stato.whatsapp_scollegati.map((s) => s.nome || s.session.slice(0, 8)).join(", ")}</span>}
+              <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700">Falliti in attesa: {sched.stato.falliti_in_attesa}</span>
+            </div>
+          )}
           <p className="mb-1 text-slate-600" data-testid="avvisi-limiti">Invii automatici: <b>{sched.inviati_oggi}</b>/{sched.limiti.giorno} oggi · {sched.ultima_ora}/{sched.limiti.ora} nell'ultima ora · distanziati 20–60 s. Oltre il limite i messaggi restano "da inviare" e ripartono da soli il giorno dopo.{sched.pausa_fino && <span className="ml-2 text-amber-700">In pausa fino a {fmt(sched.pausa_fino)}</span>}</p>
           <div className="flex flex-wrap gap-1.5">
             {sched.jobs.map((j) => {
               const oggi = j.ultimo && new Date(j.ultimo).toDateString() === new Date().toDateString();
-              return <span key={j.job} className={`rounded px-2 py-0.5 ${oggi ? (j.origine === "cron" ? "bg-emerald-50 text-emerald-800" : "bg-sky-50 text-sky-800") : "bg-slate-100 text-slate-600"}`} title={j.ultimo || "mai"} data-testid={`sched-${j.job}`}>{j.job} {j.orario}{oggi ? ` ✓ ${j.origine === "cron" ? "cron" : "interno"}` : ` · ultimo ${fmt(j.ultimo)}`}</span>;
+              return <span key={j.job} className={`rounded px-2 py-0.5 ${oggi ? (j.origine === "cron" ? "bg-emerald-50 text-emerald-800" : "bg-sky-50 text-sky-800") : "bg-slate-100 text-slate-600"}`} title={`${j.giorni} · ${j.ultimo || "mai"}`} data-testid={`sched-${j.job}`}>{j.job} {j.orario}{j.mensile ? ` (${j.giorni})` : ""}{oggi ? ` ✓ ${j.origine === "cron" ? "cron" : "interno"}` : ` · ultimo ${fmt(j.ultimo)}`}</span>;
             })}
           </div>
         </div>
