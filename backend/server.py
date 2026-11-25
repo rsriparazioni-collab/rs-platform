@@ -3597,6 +3597,7 @@ async def delete_ritiro(ritiro_id: str, admin: dict = Depends(require_admin)):
     res = await db.ritiri.delete_one({"id": ritiro_id})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Ritiro non trovato")
+    await db.magazzino.delete_one({"ritiro_id": ritiro_id, "quantita": 1, "prezzo_vendita": None})
     await db.servizi.update_many({"ritiro_id": ritiro_id}, {"$unset": {"ritiro_id": "", "ritiro_numero": ""}})
     return {"status": "ok"}
 
@@ -3956,12 +3957,13 @@ async def whatsapp_stato_invii(giorni: int = 7, user: dict = Depends(get_current
         pass
     gruppi: dict = {}
     for l in logs:
-        g = gruppi.setdefault(l["session"], {"session": l["session"], "nome": nomi.get(l["session"], l["session"]), "inviati": 0, "falliti": 0, "ultimo_at": None, "ultimi": [], "errori": []})
-        g["inviati" if l["ok"] else "falliti"] += 1
+        sid = l.get("session") or "default"
+        g = gruppi.setdefault(sid, {"session": sid, "nome": nomi.get(sid, sid), "inviati": 0, "falliti": 0, "ultimo_at": None, "ultimi": [], "errori": []})
+        g["inviati" if l.get("ok") else "falliti"] += 1
         g["ultimo_at"] = g["ultimo_at"] or l["at"]
         if len(g["ultimi"]) < 5:
             g["ultimi"].append({**l, "message": (l.get("message") or "")[:120]})
-        if not l["ok"] and len(g["errori"]) < 3:
+        if not l.get("ok") and len(g["errori"]) < 3:
             g["errori"].append({"at": l["at"], "tipo": l["tipo"], "error": l.get("error"), "phone": l["phone"]})
     for sid, nome in nomi.items():
         if sid not in gruppi and (allowed is None or sid in allowed) and sid in connessi:
@@ -7287,7 +7289,7 @@ async def avvisi_scheduler(admin: dict = Depends(require_admin)):
         "whatsapp_connessi": [{"session": s["session"], "nome": (s.get("user") or {}).get("name"), "numero": ((s.get("user") or {}).get("id") or "").split(":")[0]} for s in (conn or [])],
         "whatsapp_scollegati": [s async for s in db.wa_sessioni_stato.find({"connected": False}, {"_id": 0, "session": 1, "nome": 1, "numero": 1, "disconnected_at": 1})],
         "social_attivo": bool(social.get("attivo")),
-        "falliti_in_attesa": await db.wa_log.count_documents({"ok": False, "in_corso": {"$ne": True}, "retried_at": {"$in": [None]}}),
+        "falliti_in_attesa": await db.wa_log.count_documents({"ok": False, "dry_run": {"$ne": True}, "in_corso": {"$ne": True}, "retried_at": {"$in": [None]}, "retried_ok": {"$ne": True}}),
         "loop_interni": ["coda WhatsApp ogni 60 s", "reinvio falliti ogni 5 min", "monitor numeri WhatsApp ogni 5 min", "invito bollette ore 10", "backup", "invii programmati contabilità"],
     }
     return {"jobs": out, "stato": stato, "limiti": lim, "inviati_oggi": await _conteggio_automatici(datetime.now(timezone.utc).isoformat()[:10]),

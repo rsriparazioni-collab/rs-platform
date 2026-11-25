@@ -1,0 +1,50 @@
+{
+  "summary": "Full regression run in PREVIEW, with WhatsApp in dry-run. Backend: 21/21 pytest pass in tests/test_iter51_regressione_completa.py, run twice. Covered: 2FA login, httpOnly gu_token cookie, /auth/me, wrong code rejected, avvisi/scheduler (23 jobs including the 7 monthly ones, plus stato, limiti and inviati_oggi), avvisi/stato, annulla-falliti, reinvia-falliti?ore=24, the read-only whatsapp endpoints (status, sessions-summary 7/10, clienti-numero-negozio, service-js as application/javascript, dry-run=true), social-followup, energia dates, ritiri, the fisso number copy and the telefonia report. A GET sweep of 163 parameterless endpoints from openapi found 0 returning 5xx. Energia dates for 2026-01-25 are correct: attivazione 2026-03-11, rinnovo 2027-01-11, scadenza 2027-03-11. Ritiro API and UI work. The submit button stays disabled with fewer than 9 phone digits, and the backend also returns 400. 'Genera bolla PDF' shows a toast and the new row, and ritiro-pdf-0 downloads a real %PDF file. A fisso service with no number gets the client's phone. Jev (switcho.classifica) gave real AI answers (ai=True, confidence 0.84-1.0, categories within CATEGORIE). Auth checks: bcrypt $2b$, lockout 429 after 5 fails (tested on a fake email), CORS has explicit origins with credentials, seed_admin never changes an existing password. Frontend: all 21 routes load as admin with no 5xx and no page errors. Dashboard avvisi-stato opens and shows the badges plus 23 sched-* chips. Also checked in the UI: telefonia Report mese tab, riparazioni list, search and detail, the WhatsApp service.js download, the contabilita tabs (PDP specchio and the 9 'Altro' items), incentivi (Reale, Provvisoria and Regole), and MessaggiPanoramica with CambiaOra, RS and ENEL. All QA-TEST data was deleted by id; the DB has 0 QA-TEST records left.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/social-followup", "issue": "Returns settings.attivo=false in preview (acceso_v1=true, so the one-time switch-on already ran and the panel switched it off later). The review expected attivo=true. This is data or config, not code. The dashboard badge 'Social follow-up' shows ✗. The tester did not change it."},
+      {"endpoint": "GET /api/avvisi/scheduler (preview stato)", "issue": "scheduler_interno=false (settings.scheduler_interno=false) and in_pausa=true until 2026-11-26T07:00Z (set by _ripartenza_pulita_una_tantum). Badges show ✗ Scheduler interno and ✗ Avvisi attivi. Expected in preview, but confirm the same flags are wanted in production."},
+      {"endpoint": "DELETE /api/ritiri/{id}", "issue": "Does not remove what create_ritiro created on its own: the magazzino item (ritiro_id) and the client with origine='ritiro'. Both are left orphaned. Leftover found: client 'Bolla Test' (origine=ritiro, tel 3330000000, created 2026-11-25 15:17 by Enrico, probably the main agent's earlier test). The tester did not delete it. The tester deleted their own leftovers by hand."},
+      {"endpoint": "DELETE /api/clients/{id}", "issue": "Does not delete or unlink the client's servizi or attachments, so they can be left orphaned."},
+      {"endpoint": "GET /api/whatsapp/stato-invii", "issue": "Uses l['session'] and l['ok'] directly. The backend log shows an old KeyError 'session' (500) from 2026-11-12. It works today, but any wa_log row without 'session' will cause a 500 again. Use l.get('session') or 'default'."},
+      {"endpoint": "GET /api/avvisi/scheduler", "issue": "falliti_in_attesa counts rows with ok=False and retried_at=None but no retried_ok filter, so it does not use the same filter as annulla-falliti. It also counts dry-run and saltato rows if any are ok=False."},
+      {"endpoint": "POST /api/ritiri", "issue": "Each test bolla uses up a ritiro number (Tirano T08, T09 and T10/2026 were used up by this QA run and then deleted, so there are gaps in preview). In dry-run the toast still says 'firma inviata via WhatsApp'."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "ReportInserimenti Tab (KPI page)", "issue": "`key` was used as a normal prop. React strips it, so the negozi and persone rows got undefined or duplicate keys (about 6 console errors). FIXED by tester: the prop is renamed to `campo`. Re-verified: 0 key errors and 7 report-negozi rows.", "selector": "[data-testid=report-negozi]", "priority": "LOW"},
+      {"component": "ClientDetail timeline", "issue": "The label said 'Attivazione (+2m)' but the rule is +45 days. FIXED by tester: it now says 'Attivazione (+45 gg)'.", "selector": "[data-testid=detail-data-attivazione]", "priority": "LOW"},
+      {"component": "PdpNegozi / PuntoPareggio", "issue": "PuntoPareggio.jsx (which renders PdpNegozi) is not imported anywhere since the 3-tab redesign, so the 'PDP negozi' table cannot be reached in the UI. The API /contabilita/fiscale/negozi is correct: only Gravedona and Morbegno (centro 'Morbegno + Gravedona') and Sondrio as its own centro, with no Tirano or Sondalo.", "selector": "[data-testid=pdp-negozi]", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "KPI / Lavorazioni / Contabilita", "issues": ["React warning in the console: '<span> cannot be a child of <option>' (hydration). It may come from the dev instrumentation, low priority."]},
+      {"screen": "TelefoniaReport", "issues": ["Uses native <select> instead of shadcn Select. The year options are built from the selected year (anno-2..anno+1), so the list moves after each choice."]},
+      {"screen": "Dashboard Scadenze della settimana", "issues": ["RICCARDO BOMBACE is listed twice (luce and gas utenze) with the same text. Consider showing the utility type."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iter51_regressione_completa.py", "/app/backend/tests/cleanup_iter51.py", "/app/test_reports/pytest/iter51.xml"],
+  "action_items": [
+    "Decide whether social follow-up should be attivo=true in preview and production (it is currently false).",
+    "Make DELETE /api/ritiri/{id} also remove (or ask about) the auto-created magazzino item and the origine=ritiro client. Clean up the leftover 'Bolla Test' client.",
+    "Mount PdpNegozi (or PuntoPareggio) again in Contabilita (PDP tab or Altro), or remove the dead code.",
+    "Harden whatsapp_stato_invii to use l.get('session') / l.get('ok').",
+    "Use the same filter for falliti_in_attesa as for annulla-falliti."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 7316 lines and should be split further (whatsapp, avvisi and ritiri modules).",
+    "create_ritiro starts Drive upload and WhatsApp firma as fire-and-forget tasks. Google Drive is not connected in preview, so no real upload happened.",
+    "reinvia_falliti in dry-run never marks the original failed rows, so they stay pending forever in preview. Harmless, but it inflates the counts.",
+    "Jev classification: 'annullata per IP mandato' came back as annullata_firma (0.84). Consider clearer CATEGORIE descriptions."
+  ],
+  "updated_files": ["/app/frontend/src/components/ReportInserimenti.jsx", "/app/frontend/src/components/ClientDetail.jsx", "/app/backend/tests/test_iter51_regressione_completa.py", "/app/backend/tests/cleanup_iter51.py"],
+  "success_rate": {"backend": "100% (21/21; 163/163 GET with no 5xx)", "frontend": "95% (all pages load; PDP negozi table not reachable)"},
+  "test_credentials": "Admin rsriparazioni@gmail.com / EnricoRS@26 with TOTP from TEST_ADMIN_TOTP_SECRET. The TOTP has replay protection, so wait 30 s between logins that would reuse the same code.",
+  "seed_data_creation": "Only QA-TEST records (clients, ritiri T08, T09 and T10/2026, magazzino items, servizi riparazione RT22 and fisso), all deleted by id. 0 left.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run with `pytest tests/test_iter51_regressione_completa.py -n 0`. The sweep uses localhost:8001/openapi.json and skips whatsapp/qr, google-drive connect/callback, admin/backup and portali/flag-scaduti. Do not call whatsapp reset or qr. In preview the Telefonia and Riparazioni collections are empty, so create QA-TEST data to test details. /switcho redirects to /lavorazioni#switcho.",
+  "rca of the issue": "KPI duplicate keys: ReportInserimenti Tab took `key=\"nome\"` as a prop, but React strips key, so it fell back to 'label', and the negozi and persone rows have no label. Fixed by renaming the prop."
+}
