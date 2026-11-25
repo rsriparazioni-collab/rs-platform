@@ -203,13 +203,15 @@ def effective_pagato(pagato: bool, last_payment_date: Optional[str]) -> bool:
         return True
     return date.today() < paid_on + relativedelta(months=6)
 
+ATTIVAZIONE_GIORNI = 45  # il contratto passa attivo ~45 giorni dopo la firma; vale 12 mesi; si ricontatta 2 mesi prima della scadenza
+
 def compute_dates(c: dict) -> dict:
     dc = c.get("data_contratto")
     if dc:
         try:
             d0 = date.fromisoformat(dc[:10])
-            att = d0 + relativedelta(months=2)
-            scad = d0 + relativedelta(months=12)
+            att = d0 + timedelta(days=ATTIVAZIONE_GIORNI)
+            scad = att + relativedelta(months=12)
             rin = scad - relativedelta(months=2)
             c["data_attivazione"] = att.isoformat()
             c["data_rinnovo"] = rin.isoformat()
