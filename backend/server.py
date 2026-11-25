@@ -7219,6 +7219,15 @@ async def avvisi_reinvia_falliti(ore: int = 24, background_tasks: BackgroundTask
             "nota": "L'invio parte ora in background, distanziato e nei limiti orari/giornalieri: quelli oltre il limite ripartono al giro automatico successivo."}
 
 
+@api_router.post("/avvisi/annulla-falliti")
+async def avvisi_annulla_falliti(admin: dict = Depends(require_admin)):
+    """Ripartenza pulita: tutti i falliti ancora in attesa di reinvio vengono annullati (non cancellati). Da domani si riparte solo con i nuovi."""
+    now = datetime.now(timezone.utc).isoformat()
+    res = await db.wa_log.update_many({"ok": False, "in_corso": {"$ne": True}, "retried_at": {"$in": [None]}, "retried_ok": {"$ne": True}},
+                                      {"$set": {"retried_at": now, "annullato": True, "annullato_motivo": "ripartenza pulita richiesta dall'amministrazione"}})
+    return {"annullati": res.modified_count}
+
+
 @api_router.get("/avvisi/scheduler")
 async def avvisi_scheduler(admin: dict = Depends(require_admin)):
     """Stato dei job giornalieri: chi li ha fatti partire oggi (cron piattaforma o scheduler interno)."""

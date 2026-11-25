@@ -40,6 +40,15 @@ export default function AvvisiStato() {
       load();
     } catch (e) { toast.error(apiError(e)); } finally { setBusy(false); }
   };
+  const annulla = async () => {
+    if (!window.confirm("Annullo TUTTI i messaggi falliti ancora in attesa (nessun reinvio): si riparte puliti con quelli nuovi. Procedo?")) return;
+    setBusy(true);
+    try {
+      const r = await api.post("/avvisi/annulla-falliti");
+      toast.success(`${r.data.annullati} falliti annullati: ripartenza pulita`);
+      load();
+    } catch (e) { toast.error(apiError(e)); } finally { setBusy(false); }
+  };
   if (!d) return null;
   const giri = Object.entries(LABEL).map(([k, l]) => [k, l, d.giri[k]]);
   return (
@@ -81,6 +90,9 @@ export default function AvvisiStato() {
           </button>
           <button type="button" onClick={reinvia} disabled={busy} className="rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100" data-testid="avvisi-reinvia-falliti">
             Falliti 24h: annulla doppioni e reinvia i corretti
+          </button>
+          <button type="button" onClick={annulla} disabled={busy} className="rounded-md border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100" data-testid="avvisi-annulla-falliti">
+            Annulla tutti i falliti in attesa (ripartenza pulita)
           </button>
           <button type="button" onClick={ripristina} disabled={busy} className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100" data-testid="avvisi-ripristina-test">
             Riabilita avvisi fatti in modalità test
