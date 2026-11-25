@@ -6443,6 +6443,10 @@ async def startup():
         logger.error(f"Storage init fallito: {e}")
     asyncio.create_task(whatsapp_queue_loop())
     asyncio.create_task(wa_sessioni_monitor_loop())
+    try:
+        await _ripartenza_pulita_una_tantum()
+    except Exception as e:
+        logger.error(f"ripartenza pulita: {e}")
     asyncio.create_task(avvisi_bollette_loop())
     asyncio.create_task(backup_module.backup_loop())
     asyncio.create_task(contabilita_module.invii_programmati_loop())
@@ -6469,6 +6473,8 @@ async def whatsapp_queue_loop() -> None:
 
 async def reinvio_automatico_falliti() -> dict:
     """Rimanda da soli i WA fermi per servizio giù / numero scollegato / limite o orario (ultime 72h, max 10 tentativi veri), appena il numero è di nuovo collegato."""
+    if await avvisi_in_pausa():
+        return {"reinviati": 0, "motivo": "avvisi in pausa"}
     da = (datetime.now(timezone.utc) - timedelta(hours=72)).isoformat()
     q = {"ok": False, "dry_run": {"$ne": True}, "in_corso": {"$ne": True}, "at": {"$gte": da}, "retried_at": {"$in": [None]}, "phone": {"$nin": [None, ""]}, "message": {"$nin": [None, ""]},
          "error": {"$regex": "raggiungibile|non connessa|connect|timeout|502|503|Sessione|riaggancio|limite|fuori orario", "$options": "i"}, "auto_retry": {"$not": {"$gte": 10}}}
@@ -7133,6 +7139,19 @@ SCHEDULER_JOBS = [
 
 
 async def _ripartenza_pulita_una_tantum() -> None:
+    """Richiesta utente (25/11): nessun fallito arretrato deve ripartire; gli avvisi riprendono domattina alle 8 solo con i nuovi."""
+    if await db.settings.find_one({"key": "ripartenza_pulita_v2"}, {"_id": 1}):
+        return
+    now = datetime.now(timezone.utc).isoformat()
+    res = await db.wa_log.update_many({"ok": False, "in_corso": {"$ne": True}, "retried_at": {"$in": [None]}, "retried_ok": {"$ne": True}},
+                                      {"$set": {"retried_at": now, "annullato": True, "annullato_motivo": "ripartenza pulita richiesta dall'amministrazione"}})
+    domani_8 = (datetime.now(ZoneInfo("Europe/Rome")) + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+    await db.settings.update_one({"key": "avvisi_pausa_fino"}, {"$set": {"value": domani_8.astimezone(timezone.utc).isoformat()}}, upsert=True)
+    await db.settings.update_one({"key": "ripartenza_pulita_v2"}, {"$set": {"value": True, "at": now, "falliti_annullati": res.modified_count}}, upsert=True)
+    logger.info(f"ripartenza pulita v2: {res.modified_count} falliti annullati, avvisi in pausa fino a {domani_8}")
+
+
+async def _ripartenza_pulita_v1_vecchia() -> None:
     """Richiesta utente: i falliti di oggi non vanno rimandati; domani gli avvisi ripartono dalle 15:00 (ora italiana), poi tutto regolare."""
     from zoneinfo import ZoneInfo
     if await db.settings.find_one({"key": "ripartenza_pulita_v1"}, {"_id": 1}):
