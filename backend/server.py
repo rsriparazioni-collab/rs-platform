@@ -943,9 +943,44 @@ SEZIONI_CLIENTI = ["cambiaora", "enel", "riparazioni", "telefonia", "vendite", "
 async def _ids_servizi(tipi: list) -> set:
     return {r["_id"] async for r in db.servizi.aggregate([{"$match": {"tipo": {"$in": tipi}}}, {"$group": {"_id": "$client_id"}}])}
 
+def _persona_key(c: dict) -> Optional[str]:
+    for k in ("codice_fiscale", "p_iva"):
+        v = (c.get(k) or "").strip().lower()
+        if len(v) >= 6:
+            return f"{k}:{v}"
+    tel = _tel_norm(c.get("telefono") or "")
+    if len(tel) >= 9:
+        return f"tel:{tel}"
+    nc = f"{(c.get('nome') or '').strip().lower()} {(c.get('cognome') or '').strip().lower()}".strip()
+    return f"nome:{nc}" if len(nc) > 3 else None
+
+
+async def premium_cats_per_client() -> dict:
+    """Categorie (energia/telefonia/riparazioni) per cliente, unendo tutte le schede della stessa persona (CF, P.IVA, telefono o nome+cognome)."""
+    tipi_per_client: dict = {}
+    async for row in db.servizi.aggregate([{"$group": {"_id": "$client_id", "tipi": {"$addToSet": "$tipo"}}}]):
+        tipi_per_client[row["_id"]] = set(row["tipi"])
+    for coll, tipo in ((db.vendite, "vendita"), (db.ritiri, "ritiro")):
+        async for row in coll.aggregate([{"$match": {"client_id": {"$nin": [None, ""]}}}, {"$group": {"_id": "$client_id"}}]):
+            tipi_per_client.setdefault(row["_id"], set()).add(tipo)
+    cats_per_persona: dict = {}
+    persona_di: dict = {}
+    async for c in db.clients.find({"anonimizzato_at": {"$in": [None]}}, {"_id": 0, "id": 1, "nome": 1, "cognome": 1, "telefono": 1, "codice_fiscale": 1, "p_iva": 1, "data_contratto": 1, "pod": 1, "pdr": 1}):
+        pk = _persona_key(c) or c["id"]
+        persona_di[c["id"]] = pk
+        cats = cats_per_persona.setdefault(pk, set())
+        if c.get("data_contratto") or c.get("pod") or c.get("pdr"):
+            cats.add("energia")
+        tipi = tipi_per_client.get(c["id"], set())
+        if tipi & {"sim", "internet", "fisso"}:
+            cats.add("telefonia")
+        if tipi & {"riparazione", "accessori", "vendita", "ritiro"}:
+            cats.add("riparazioni")
+    return {cid: cats_per_persona[pk] for cid, pk in persona_di.items()}
+
+
 async def _premium_ids() -> set:
-    energia = {c["id"] async for c in db.clients.find({"data_contratto": {"$nin": [None, ""]}}, {"_id": 0, "id": 1})}
-    return energia & await _ids_servizi(["sim", "internet", "fisso"]) & await _ids_servizi(["riparazione", "accessori", "vendita"])
+    return {cid for cid, cats in (await premium_cats_per_client()).items() if len(cats) == 3}
 
 async def sezione_filter(sezione: str) -> Optional[dict]:
     """Filtro Mongo per la sezione clienti (None = nessun filtro)."""
@@ -1050,6 +1085,7 @@ async def list_clients(user: dict = Depends(get_current_user),
         if not prev or (row.get("at") or "") > (prev.get("at") or ""):
             ultimo_servizio[row["_id"]] = {"tipo": "ritiro", "stato": row.get("firma_stato") or "da_firmare", "articolo": row.get("articolo", ""), "numero": row.get("numero", ""), "at": row.get("at") or ""}
     out = []
+    premium_cats = await premium_cats_per_client()
     def _pkey(c):
         for k in ("codice_fiscale", "p_iva", "telefono"):
             v = (c.get(k) or "").strip().lower()
@@ -1074,13 +1110,7 @@ async def list_clients(user: dict = Depends(get_current_user),
             if v and not c.get("fornitore_provenienza"):
                 c["vendita_fornitore"] = v.get("fornitore") or ""
                 c["vendita_articolo"] = v.get("articolo") or ""
-        cats = set()
-        if c.get("data_contratto"):
-            cats.add("energia")
-        if tipi & {"sim", "internet", "fisso"}:
-            cats.add("telefonia")
-        if tipi & {"riparazione", "accessori", "vendita", "ritiro"}:
-            cats.add("riparazioni")
+        cats = premium_cats.get(c["id"], set())
         c["premium_step"] = len(cats)
         tags = []
         if "energia" in cats or c.get("pod") or c.get("pdr") or c.get("fornitore_provenienza"):
@@ -1140,15 +1170,7 @@ async def get_client(client_id: str, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=404, detail="Cliente non trovato")
     history = await db.lavorazioni_log.find({"client_id": client_id}, {"_id": 0}).sort("created_at", -1).to_list(100)
     c["history"] = history
-    tipi = {s["tipo"] async for s in db.servizi.find({"client_id": client_id}, {"_id": 0, "tipo": 1})}
-    cats = set()
-    if c.get("data_contratto"):
-        cats.add("energia")
-    if tipi & {"sim", "internet", "fisso"}:
-        cats.add("telefonia")
-    if tipi & {"riparazione", "accessori", "vendita"}:
-        cats.add("riparazioni")
-    c["premium_step"] = len(cats)
+    c["premium_step"] = len((await premium_cats_per_client()).get(client_id, set()))
     return compute_dates(c)
 
 @api_router.patch("/clients/{client_id}")
