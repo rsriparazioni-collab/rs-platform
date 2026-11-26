@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { ClipboardList, RefreshCw, ShieldAlert } from "lucide-react";
+import { AlertTriangle, RefreshCw, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import api, { apiError } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -48,8 +48,8 @@ export default function RiepilogoLavorazioni() {
     <div className="space-y-6" data-testid="lavorazioni-page">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="font-heading text-3xl font-bold tracking-tight text-slate-900 flex items-center gap-2"><ClipboardList className="h-7 w-7 text-sky-600" /> Riepilogo Lavorazioni</h1>
-          <p className="mt-1 text-sm text-slate-500">Pratiche energia (ENEL + CambiaOra) di tutti i negozi: da lavorare, lavorate, da reinserire. Nessuna pratica si perde.</p>
+          <h1 className="font-heading text-3xl font-bold tracking-tight text-slate-900 flex items-center gap-2"><AlertTriangle className="h-7 w-7 text-red-600" /> URGENTI</h1>
+          <p className="mt-1 text-sm text-slate-500">Pratiche energia (ENEL + CambiaOra) da fare subito: le rilavorazioni urgenti sono in cima. Sotto: riepilogo negozi, Switcho, documenti, agenda e storico.</p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={load} data-testid="lavorazioni-refresh"><RefreshCw className="h-4 w-4" /></Button>
@@ -59,12 +59,7 @@ export default function RiepilogoLavorazioni() {
 
       {data && (
         <>
-          <RiepilogoNegozi negozi={data.negozi} totali={data.totali} storeId={storeId} onSelect={setStoreId} />
-          <div id="switcho" className="scroll-mt-4"><SwitchoBox onOpen={setDetail} onChanged={load} /></div>
-          <DocumentiReport onOpen={setDetail} />
-          <NumeriDoppi onOpen={setDetail} />
-          <AgendaGiorno scadute={data.agenda_scadute} oggi={data.oggi} onChanged={load} />
-          <div className="grid gap-4 lg:grid-cols-3">
+          <div className="grid gap-4 lg:grid-cols-3" data-testid="urgenti-colonne">
             <ColonnaPratiche titolo="Da lavorare" colore="sky" righe={data.da_lavorare} testid="col-da-lavorare" ricordi={ricordi}
                              onOpen={setDetail} onChanged={load} onAgenda={setAgendaFor} />
             <ColonnaPratiche titolo="Lavorate (ultimi 60 gg)" colore="emerald" righe={data.lavorate} testid="col-lavorate" ricordi={ricordi}
@@ -72,6 +67,11 @@ export default function RiepilogoLavorazioni() {
             <ColonnaPratiche titolo="Da reinserire" colore="rose" righe={data.da_reinserire} testid="col-da-reinserire" ricordi={ricordi}
                              onOpen={setDetail} onChanged={load} onAgenda={setAgendaFor} reinserire />
           </div>
+          <RiepilogoNegozi negozi={data.negozi} totali={data.totali} storeId={storeId} onSelect={setStoreId} />
+          <div id="switcho" className="scroll-mt-4"><SwitchoBox onOpen={setDetail} onChanged={load} /></div>
+          <DocumentiReport onOpen={setDetail} />
+          <NumeriDoppi onOpen={setDetail} />
+          <AgendaGiorno scadute={data.agenda_scadute} oggi={data.oggi} onChanged={load} />
           <StoricoSettimanale />
         </>
       )}
