@@ -111,7 +111,7 @@ def _match_clienti(testo: str, clienti: list) -> list:
         nomi = _norm(c["nome"]).split()
         if not cogn or not nomi:
             continue
-        if all(f" {w} " in t for w in cogn) and f" {nomi[0]} " in t:
+        if all(f" {w} " in t for w in cogn) and any(f" {w} " in t for w in nomi):
             trovati.append(c)
     return trovati
 
@@ -193,6 +193,24 @@ async def _applica(seg: dict, c: dict, user_name: str = "Switcho") -> dict:
         azioni.append("sollecito registrato")
     docs = await _documenti_cliente(c["id"]) if cat == "documenti" else []
     avviso = None
+    if cat == "documenti" and not docs and (await cfg()).get("auto_avviso_cliente") and c.get("telefono"):
+        # Switcho chiede documenti che non abbiamo: li chiediamo subito al cliente dal suo negozio (una volta ogni 20 ore)
+        ultimo = c.get("richiesta_documenti_sent_at")
+        if not ultimo or (_now() - datetime.fromisoformat(ultimo)) > timedelta(hours=20):
+            store = await db.stores.find_one({"id": c.get("venditore_id")}, {"_id": 0})
+            sess = await _d["wa_sessione_negozio"](store)
+            msg = _d["store_msg"](store, "msg_richiesta_documenti", nome=c.get("nome", ""))
+            try:
+                await _d["wa_send"](c["telefono"], msg, session=sess, tipo="richiesta_documenti", client_id=c["id"])
+                await db.clients.update_one({"id": c["id"]}, {"$set": {"richiesta_documenti_sent_at": _now().isoformat()}})
+                avviso = {"ok": True, "at": _now().isoformat(), "session": sess}
+                seg["richiesta_documenti"] = {"at": _now().isoformat(), "da": "automatica", "session": sess}
+                azioni.append("Richiesta documenti al cliente inviata (automatica)")
+            except HTTPException as e:
+                avviso = {"ok": False, "error": str(e.detail)}
+                azioni.append(f"Richiesta documenti al cliente FALLITA: {e.detail}")
+        else:
+            azioni.append("Richiesta documenti già inviata al cliente nelle ultime 20 ore")
     if cat == "conferma_link" and (await cfg()).get("auto_avviso_cliente") and c.get("telefono"):
         ultimo = c.get("conferma_link_sent_at")
         if not ultimo or (_now() - datetime.fromisoformat(ultimo)) > timedelta(hours=20):
@@ -466,7 +484,30 @@ async def inbox_media(input: InboxMediaInput, request: Request):
     except Exception as e:  # il log pratica non deve bloccare il salvataggio
         logger.warning(f"log lavorazione media: {e}")
     grazie = await _grazie_cliente(c, cls["tipo"], input.session, len(cand))
-    return {"status": "ok", "client_id": c["id"], "tipo": cls["tipo"], "attachment_id": doc["id"], "grazie": grazie, "omonimi_numero": len(cand) - 1, "scelta_cliente": scelta}
+    inoltro = await _inoltra_a_switcho_se_atteso(c, doc)
+    return {"status": "ok", "client_id": c["id"], "tipo": cls["tipo"], "attachment_id": doc["id"], "grazie": grazie, "omonimi_numero": len(cand) - 1, "scelta_cliente": scelta, "inoltro_switcho": inoltro}
+
+
+async def _inoltra_a_switcho_se_atteso(c: dict, att: dict) -> dict | None:
+    """Se Switcho aveva chiesto documenti per questo cliente (segnalazione aperta), il file appena arrivato va dritto nel gruppo e la segnalazione si chiude."""
+    import base64
+    db = _d["db"]
+    ids = await _client_ids_persona(c["id"])
+    segs = await db.switcho_segnalazioni.find({"client_id": {"$in": ids}, "categoria": "documenti", "stato": "aperta"}, {"_id": 0}).to_list(20)
+    if not segs or not (await cfg()).get("auto_documenti_gruppo", True):
+        return None
+    nome = f"{c.get('cognome', '')} {c.get('nome', '')}".strip()
+    try:
+        data, ct = _d["get_object"](att["storage_path"])
+        media = [{"filename": f"{nome.replace(' ', '_')}_{att.get('tipo') or 'doc'}_{att.get('original_filename') or 'documento'}", "mimetype": att.get("content_type") or ct, "base64": base64.b64encode(data).decode()}]
+        await _invia_gruppo(f"In allegato il documento di {nome} appena ricevuto.", media)
+    except Exception as e:
+        await db.switcho_segnalazioni.update_many({"id": {"$in": [s["id"] for s in segs]}}, {"$push": {"azioni": f"Inoltro automatico al gruppo FALLITO: {e}"}})
+        return {"ok": False, "errore": str(e)}
+    await db.switcho_segnalazioni.update_many({"id": {"$in": [s["id"] for s in segs]}}, {"$set": {"stato": "chiusa", "chiusa_da": "automatica", "chiusa_at": _now().isoformat(),
+                                                                                                    "risposta": {"testo": f"documento di {nome} inoltrato", "allegati": 1, "da": "automatica", "at": _now().isoformat()}},
+                                                                                           "$push": {"azioni": "Documento ricevuto dal cliente e inoltrato automaticamente al gruppo Switcho"}})
+    return {"ok": True, "segnalazioni_chiuse": len(segs)}
 
 
 async def _grazie_cliente(c: dict, tipo: str, session: str, n_cand: int) -> dict | None:

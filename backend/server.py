@@ -661,6 +661,7 @@ class StoreCreate(BaseModel):
     msg_bollette: str = ""
     msg_compleanno: str = ""
     msg_conferma_link: str = ""
+    msg_richiesta_documenti: str = ""
 
 class StoreUpdate(BaseModel):
     nome: Optional[str] = None
@@ -681,6 +682,7 @@ class StoreUpdate(BaseModel):
     msg_bollette: Optional[str] = None
     msg_compleanno: Optional[str] = None
     msg_conferma_link: Optional[str] = None
+    msg_richiesta_documenti: Optional[str] = None
     msg_ricambio_arrivato: Optional[str] = None
     msg_disponibile: Optional[str] = None
     msg_ordine_arrivato: Optional[str] = None
@@ -741,6 +743,8 @@ _Siamo al tuo fianco per aiutarti a scegliere in sicurezza._""",
     "msg_bollette": ("Buongiorno {nome}, per dare una valutazione puntuale e coerente invitiamo ad inviarci le bollette, "
                      "che verranno valutate con i nuovi prezzi rispetto alle scadenze che avverranno a breve. "
                      "Ricordiamo che la Nostra consulenza è sempre gratuita."),
+    "msg_richiesta_documenti": ("Buongiorno {nome}, per completare la tua pratica il fornitore ci chiede il documento d'identità (fronte e retro) "
+                                "e, se possibile, l'ultima bolletta. Puoi mandarci le foto direttamente qui in chat: ci pensiamo noi a tutto. Grazie!"),
 }
 MSG_PLACEHOLDERS = ["{nome}", "{cognome}", "{dispositivo}", "{numero}", "{negozio}", "{link}"]
 
@@ -773,6 +777,7 @@ async def messaggi_panoramica(admin: dict = Depends(require_admin)):
                  voce("msg_rinnovo_energia", "Rinnovo luce/gas", "60 giorni prima della scadenza (10° mese)", sondrio),
                  voce("msg_bollette", "Invito a mandare le bollette", "Clienti in alert rinnovo da 20 giorni non lavorati", sondrio),
                  voce("msg_conferma_link", "Conferma link/plico fornitore", "Su richiesta Switcho", sondrio),
+                 voce("msg_richiesta_documenti", "Richiesta documenti al cliente", "Automatica quando Switcho chiede documenti che non abbiamo (1 ogni 20 ore); il file ricevuto va da solo nel gruppo", sondrio),
                  voce("msg_grazie_bolletta", "Grazie per la bolletta", "Risposta automatica", sondrio),
                  voce("msg_grazie_documento", "Grazie per il documento", "Risposta automatica", sondrio),
                  {"key": "social_cambiaora", "label": "Seguici su Instagram", "quando": f"Dopo 7 giorni, max {social['per_giorno']}/giorno, {'ACCESO' if social['attivo'] else 'SPENTO'}", "testo": social["msg_cambiaora"], "personalizzato": False}]
