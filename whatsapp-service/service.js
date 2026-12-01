@@ -293,6 +293,9 @@ app.get('/groups', async (req, res) => {
 });
 
 const PORT = process.env.PORT || 3001;
+// Un errore interno di Baileys (es. decifratura di un messaggio) non deve far riavviare tutto il servizio e scollegare i negozi
+process.on('unhandledRejection', (e) => console.error('unhandledRejection:', e && e.message ? e.message : e));
+process.on('uncaughtException', (e) => console.error('uncaughtException:', e && e.message ? e.message : e));
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`WhatsApp service in ascolto su porta ${PORT}`);
   fs.mkdirSync(AUTH_DIR, { recursive: true });
