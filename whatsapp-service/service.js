@@ -1,4 +1,4 @@
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, Browsers } = require('@whiskeysockets/baileys');
 const express = require('express');
 const cors = require('cors');
 const pino = require('pino');
@@ -37,6 +37,18 @@ function sanitizeId(id) {
   return String(id || 'default').replace(/[^\w-]/g, '').slice(0, 64) || 'default';
 }
 
+const RIFIUTI = {};
+let VERSIONE_CACHE = { at: 0, version: null };
+async function versioneClient() {
+  // Versione WhatsApp Web letta dal vivo (sw.js) a ogni tentativo: con una versione vecchia WhatsApp risponde 405 a tutte le sessioni
+  if (Date.now() - VERSIONE_CACHE.at < 10 * 60 * 1000 && VERSIONE_CACHE.version) return VERSIONE_CACHE.version;
+  let version = null;
+  try { const wa = await fetchLatestWaWebVersion({}); if (wa && wa.version) { version = wa.version; console.log('versione WA Web (live):', version.join('.'), wa.isLatest ? '' : '(non confermata)'); } } catch (e) { console.error('fetchLatestWaWebVersion:', e.message); }
+  if (!version) { const b = await fetchLatestBaileysVersion(); version = b.version; console.log('versione WA Web (repo Baileys):', version.join('.')); }
+  VERSIONE_CACHE = { at: Date.now(), version };
+  return version;
+}
+
 async function initSession(sessionId) {
   if (sessions[sessionId]) return sessions[sessionId];
   const dir = path.join(AUTH_DIR, sessionId);
@@ -44,13 +56,13 @@ async function initSession(sessionId) {
   const sess = { sock: null, connected: false, user: null, qr: null };
   sessions[sessionId] = sess;
   const { state, saveCreds } = await useMultiFileAuthState(dir);
-  const { version } = await fetchLatestBaileysVersion();
+  const version = await versioneClient();
   const sock = makeWASocket({
     auth: state,
     version,
     logger,
     printQRInTerminal: false,
-    browser: ['CambiaOra Gestionale', 'Chrome', '1.0.0'],
+    browser: Browsers.macOS('Chrome'),
   });
   sess.sock = sock;
   sock.ev.on('connection.update', (update) => {
@@ -65,15 +77,19 @@ async function initSession(sessionId) {
       sess.user = null;
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-      console.log(`[${sessionId}] Connessione chiusa (${statusCode}), riconnessione:`, shouldReconnect);
+      // 405/428 = WhatsApp rifiuta l'handshake (versione client vecchia o troppe riconnessioni): attesa crescente, non martelliamo i server
+      const n = (RIFIUTI[sessionId] = statusCode === 405 || statusCode === 428 ? (RIFIUTI[sessionId] || 0) + 1 : 0);
+      const attesa = n === 0 ? 5000 : Math.min(10 * 60 * 1000, 15000 * Math.pow(2, n - 1));
+      console.log(`[${sessionId}] Connessione chiusa (${statusCode}), riconnessione:`, shouldReconnect, `tra ${Math.round(attesa / 1000)} s`);
       delete sessions[sessionId];
       if (!shouldReconnect) {
         // telefono scollegato dall'utente / sessione scaduta: credenziali vecchie inutili → le cancelliamo così al prossimo giro compare il QR
         fs.rmSync(dir, { recursive: true, force: true });
         console.log(`[${sessionId}] credenziali eliminate, QR rigenerato`);
       }
-      setTimeout(() => initSession(sessionId).catch((e) => console.error('Init error:', e)), 5000);
+      setTimeout(() => initSession(sessionId).catch((e) => console.error('Init error:', e)), attesa);
     } else if (connection === 'open') {
+      RIFIUTI[sessionId] = 0;
       sess.connected = true;
       sess.qr = null;
       sess.user = sock.user;
@@ -192,7 +208,7 @@ setInterval(() => {
   }
 }, 2 * 60 * 1000);
 
-const VERSIONE = '2026-12-01b';
+const VERSIONE = '2026-12-01c';
 // Ultime 300 righe di log in memoria, leggibili da /logs (così il gestionale può diagnosticare senza aprire Railway)
 const LOG_RING = [];
 for (const lvl of ['log', 'error', 'warn']) {
