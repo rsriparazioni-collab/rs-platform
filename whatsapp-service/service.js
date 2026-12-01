@@ -192,7 +192,19 @@ setInterval(() => {
   }
 }, 2 * 60 * 1000);
 
-app.get('/health', (req, res) => res.json({ ok: true, sessions: Object.keys(sessions).length, connected: Object.values(sessions).filter((s) => s.connected).length }));
+const VERSIONE = '2026-12-01b';
+// Ultime 300 righe di log in memoria, leggibili da /logs (così il gestionale può diagnosticare senza aprire Railway)
+const LOG_RING = [];
+for (const lvl of ['log', 'error', 'warn']) {
+  const orig = console[lvl].bind(console);
+  console[lvl] = (...args) => {
+    try { LOG_RING.push(`${new Date().toISOString()} [${lvl}] ${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}`); if (LOG_RING.length > 300) LOG_RING.shift(); } catch (_) { /* ignore */ }
+    orig(...args);
+  };
+}
+app.get('/logs', (req, res) => res.json({ versione: VERSIONE, uptime_s: Math.round(process.uptime()), righe: LOG_RING.slice(-Number(req.query.n || 120)) }));
+
+app.get('/health', (req, res) => res.json({ ok: true, versione: VERSIONE, uptime_s: Math.round(process.uptime()), sessions: Object.keys(sessions).length, connected: Object.values(sessions).filter((s) => s.connected).length }));
 
 app.get('/status', (req, res) => {
   res.json({
