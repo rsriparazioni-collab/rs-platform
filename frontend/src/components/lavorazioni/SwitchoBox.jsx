@@ -22,6 +22,8 @@ const fmt = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)} ${iso.slice(
 const AbbinaDialog = ({ seg, onClose, onDone }) => {
   const [q, setQ] = useState("");
   const [res, setRes] = useState([]);
+  const [sugg, setSugg] = useState([]);
+  useEffect(() => { api.get(`/switcho/segnalazioni/${seg.id}/suggerimenti`).then((r) => setSugg(r.data || [])).catch(() => {}); }, [seg.id]);
   useEffect(() => {
     if (q.trim().length < 2) return;
     const t = setTimeout(() => api.get("/clients", { params: { q } }).then((r) => setRes((Array.isArray(r.data) ? r.data : r.data.items || []).slice(0, 20))).catch(() => {}), 300);
@@ -35,7 +37,18 @@ const AbbinaDialog = ({ seg, onClose, onDone }) => {
       <DialogContent data-testid="switcho-abbina-dialog">
         <DialogHeader><DialogTitle>Abbina a una pratica</DialogTitle></DialogHeader>
         <p className="text-xs text-slate-500 line-clamp-3">{seg.testo}</p>
-        <Input autoFocus placeholder="Cerca cliente per cognome…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="switcho-abbina-search" />
+        {sugg.length > 0 && q.trim().length < 2 && (
+          <div className="space-y-1" data-testid="switcho-abbina-suggerimenti">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">Probabili (clicca per abbinare)</p>
+            {sugg.map((c) => (
+              <button key={c.id} className="flex w-full items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-left text-sm hover:bg-emerald-100" onClick={() => pick(c)} data-testid={`switcho-sugg-${c.id}`}>
+                <span><b>{c.cognome} {c.nome}</b> <span className="text-xs text-slate-500">{c.telefono}</span></span>
+                <span className="text-xs text-slate-500">{c.lavorazione}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        <Input autoFocus placeholder="Oppure cerca cliente per cognome…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="switcho-abbina-search" />
         <div className="max-h-64 space-y-1 overflow-y-auto">
           {res.map((c) => (
             <button key={c.id} className="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-left text-sm hover:bg-sky-50" onClick={() => pick(c)} data-testid={`switcho-abbina-${c.id}`}>

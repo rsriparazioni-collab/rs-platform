@@ -7169,6 +7169,7 @@ SCHEDULER_JOBS = [
     ("auguri-compleanno", 9, 0, None, _auguri),
     ("incentivi-classifica", 9, 0, {0}, incentivi_module.invia_classifica_whatsapp),
     ("switcho-48h", 9, 30, LUN_SAB, _switcho),
+    ("switcho-chiusura-7g", 7, 30, None, switcho_module.chiudi_conferma_link_scadute),
     ("social-followup", 10, 0, LUN_SAB, social_followup_module.invia_giornaliero),
     ("incentivi-sollecito-firme", 10, 0, None, incentivi_module.sollecita_firme),
     ("corrispettivi-fine-mese", 18, 0, None, contabilita_module.avviso_fine_mese),
@@ -7179,6 +7180,20 @@ SCHEDULER_JOBS = [
 
 
 async def _ripartenza_pulita_una_tantum() -> None:
+    """Richiesta utente (2/12): schermate pulite — falliti in attesa annullati, segnalazioni Switcho precedenti a oggi chiuse; si riparte con quelle di oggi."""
+    if not await db.settings.find_one({"key": "ripartenza_pulita_v3"}, {"_id": 1}):
+        now = datetime.now(timezone.utc)
+        oggi_it = datetime.now(ZoneInfo("Europe/Rome")).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
+        r1 = await db.wa_log.update_many({"ok": False, "in_corso": {"$ne": True}, "retried_at": {"$in": [None]}, "retried_ok": {"$ne": True}},
+                                         {"$set": {"retried_at": now.isoformat(), "annullato": True, "annullato_motivo": "ripartenza pulita 2/12"}})
+        r2 = await db.switcho_segnalazioni.update_many({"stato": "aperta", "at": {"$lt": oggi_it}},
+                                                       {"$set": {"stato": "chiusa", "chiusa_da": "ripartenza pulita 2/12", "chiusa_at": now.isoformat()}, "$push": {"azioni": "chiusa in blocco: ripartenza pulita dal 2/12"}})
+        await db.settings.update_one({"key": "ripartenza_pulita_v3"}, {"$set": {"value": True, "at": now.isoformat(), "falliti_annullati": r1.modified_count, "segnalazioni_chiuse": r2.modified_count}}, upsert=True)
+        logger.info(f"ripartenza pulita v3: {r1.modified_count} falliti annullati, {r2.modified_count} segnalazioni Switcho chiuse")
+    await _ripartenza_pulita_v2()
+
+
+async def _ripartenza_pulita_v2() -> None:
     """Richiesta utente (25/11): nessun fallito arretrato deve ripartire; gli avvisi riprendono domattina alle 8 solo con i nuovi."""
     if await db.settings.find_one({"key": "ripartenza_pulita_v2"}, {"_id": 1}):
         return

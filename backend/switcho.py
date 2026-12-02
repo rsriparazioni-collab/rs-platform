@@ -599,6 +599,36 @@ class AbbinaInput(BaseModel):
     client_id: str
 
 
+@router.get("/switcho/segnalazioni/{seg_id}/suggerimenti")
+async def suggerimenti_abbina(seg_id: str, user: dict = Depends(require_addetto)):
+    """Clienti probabili per una segnalazione 'da abbinare': cognomi/nomi simili alle parole del messaggio Switcho."""
+    import difflib
+    db = _d["db"]
+    seg = await db.switcho_segnalazioni.find_one({"id": seg_id}, {"_id": 0, "testo": 1})
+    if not seg:
+        raise HTTPException(status_code=404, detail="Segnalazione non trovata")
+    stop = {"buongiorno", "buonasera", "ciao", "cliente", "clienti", "pratica", "pratiche", "documento", "documenti", "link", "plico", "mail", "firma", "firmare", "confermare", "conferma",
+            "annullata", "annullato", "per", "del", "della", "con", "che", "non", "una", "uno", "gli", "nel", "alla", "allo", "dal", "sig", "sigra", "signor", "signora", "enel", "eni", "iren", "edison", "sorgenia", "plenitude", "fornitore", "serve", "servono", "ore", "entro", "grazie"}
+    parole = [w for w in re.findall(r"[a-zàèéìòù']{3,}", (seg.get("testo") or "").lower()) if w not in stop]
+    if not parole:
+        return []
+    out, visti = [], set()
+    for c in await _clienti_candidati():
+        cogn = (c.get("cognome") or "").lower().split()
+        nome = (c.get("nome") or "").lower().split()
+        bc = max((difflib.SequenceMatcher(None, w, p).ratio() for w in parole for p in cogn), default=0.0)
+        bn = max((difflib.SequenceMatcher(None, w, p).ratio() for w in parole for p in nome), default=0.0)
+        if bc < 0.8:
+            continue
+        chiave = (" ".join(cogn), " ".join(nome))
+        if chiave in visti:
+            continue
+        visti.add(chiave)
+        out.append({"id": c["id"], "cognome": c.get("cognome"), "nome": c.get("nome"), "telefono": c.get("telefono"), "lavorazione": c.get("lavorazione"), "score": round(bc + 0.5 * bn, 2)})
+    out.sort(key=lambda x: -x["score"])
+    return out[:8]
+
+
 @router.post("/switcho/segnalazioni/{seg_id}/abbina")
 async def abbina(seg_id: str, input: AbbinaInput, user: dict = Depends(require_addetto)):
     db = _d["db"]
@@ -784,6 +814,32 @@ async def avviso_silenzio() -> dict:
         return {"inviati": 0, "errore": str(e.detail)}
     await db.scadenze_alert_log.insert_one({"id": str(uuid.uuid4()), "key": key, "sent_at": _now().isoformat()})
     return {"inviati": 1}
+
+
+async def chiudi_conferma_link_scadute() -> dict:
+    """Segnalazioni 'conferma link' (e 'da abbinare') aperte da oltre 7 giorni: si chiudono da sole come scadute, con ricontatto in agenda agli addetti se la pratica è ancora ferma."""
+    db = _d["db"]
+    limite = (_now() - timedelta(days=7)).isoformat()
+    segs = await db.switcho_segnalazioni.find({"stato": "aperta", "at": {"$lte": limite}, "$or": [{"categoria": "conferma_link"}, {"client_id": None}]}, {"_id": 0}).to_list(2000)
+    if not segs:
+        return {"chiuse": 0}
+    cfg_lav = await db.settings.find_one({"key": "lavorazioni_cfg"}, {"_id": 0})
+    addetti = await db.users.find({"id": {"$in": ((cfg_lav or {}).get("value") or {}).get("addetti", [])}, "attivo": {"$ne": False}}, {"_id": 0, "id": 1}).to_list(50)
+    oggi = _now().date().isoformat()
+    ricontatti = 0
+    for s in segs:
+        ferma = False
+        if s.get("client_id"):
+            c = await db.clients.find_one({"id": s["client_id"]}, {"_id": 0, "lavorazione": 1})
+            ferma = bool(c) and c.get("lavorazione") not in ("cambio_effettuato", "rinnovato", "annullato")
+        if ferma and not s.get("promemoria_48h_at"):
+            for u in addetti:
+                await db.agenda_lavorazioni.insert_one({"id": str(uuid.uuid4()), "user_id": u["id"], "client_id": s["client_id"], "client_name": s.get("client_name"), "data": oggi,
+                                                        "nota": "Switcho: conferma link scaduta da 7 giorni senza esito — ricontattare il cliente", "fatto": False, "origine": "switcho_7g", "created_at": _now().isoformat()})
+            ricontatti += 1
+        await db.switcho_segnalazioni.update_one({"id": s["id"]}, {"$set": {"stato": "chiusa", "chiusa_da": "automatica (scaduta 7 gg)", "chiusa_at": _now().isoformat()},
+                                                                   "$push": {"azioni": "chiusa automaticamente dopo 7 giorni" + (" — ricontatto in agenda" if ferma else "")}})
+    return {"chiuse": len(segs), "ricontatti_agenda": ricontatti}
 
 
 async def promemoria_conferma_link() -> dict:
