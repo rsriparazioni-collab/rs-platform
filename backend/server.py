@@ -3884,7 +3884,29 @@ async def _motivo_doppione(phone: str, tipo: str, message: str) -> Optional[str]
     return None
 
 
+WA_VARIANTI = {
+    "truffe": {"apertura": [("Ciao ", "Ciao "), ("Ciao ", "Buongiorno "), ("Ciao ", "Salve ")],
+               "chiusura": ["", "\n\nA presto!", "\n\nSiamo sempre a tua disposizione."]},
+    "compleanno": {"apertura": [("Buon compleanno ", "Buon compleanno "), ("Buon compleanno ", "Tanti auguri "), ("Buon compleanno ", "Auguri di buon compleanno ")],
+                   "chiusura": ["", "\n\nA presto!", "\n\nUn caro saluto da tutti noi."]},
+}
+_WA_VARIANTE_IDX = {}
+
+
+def varia_testo(message: str, tipo: str) -> str:
+    """Ruota 3 varianti (saluto + chiusura) per i messaggi seriali: testi identici in fila sono il primo segnale di spam per WhatsApp."""
+    v = WA_VARIANTI.get(tipo)
+    if not v:
+        return message
+    i = _WA_VARIANTE_IDX.get(tipo, random.randrange(3))
+    _WA_VARIANTE_IDX[tipo] = (i + 1) % 3
+    da, a = v["apertura"][i]
+    out = a + message[len(da):] if message.startswith(da) else message
+    return out.rstrip() + v["chiusura"][i]
+
+
 async def wa_send(phone: str, message: str, session: str = "default", tipo: str = "", client_id: str = "", servizio_id: str = ""):
+    message = varia_testo(message, tipo)
     log = {"id": str(uuid.uuid4()), "phone": phone, "phone_norm": _tel_norm(phone), "session": session, "message": message[:1000], "tipo": tipo,
            "client_id": client_id, "servizio_id": servizio_id,
            "at": datetime.now(timezone.utc).isoformat(), "ok": False, "error": None, "session_used": None}
