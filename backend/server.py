@@ -773,7 +773,7 @@ async def messaggi_panoramica(admin: dict = Depends(require_admin)):
         return {"key": key, "label": label, "quando": quando, "testo": (store or {}).get(key) or MSG_DEFAULTS[key], "personalizzato": bool((store or {}).get(key))}
 
     cambiaora = [voce("msg_privacy", "Privacy", "Col link privacy alla registrazione", sondrio),
-                 voce("msg_truffe", "Attenzione alle truffe", f"{TRUFFE_DOPO_GIORNI} giorni dopo 'cambio effettuato', una volta per numero", sondrio),
+                 voce("msg_truffe", "Attenzione alle truffe", "10 minuti dopo la firma della privacy, una volta per numero", sondrio),
                  voce("msg_rinnovo_energia", "Rinnovo luce/gas", "60 giorni prima della scadenza (10° mese)", sondrio),
                  voce("msg_bollette", "Invito a mandare le bollette", "Clienti in alert rinnovo da 20 giorni non lavorati", sondrio),
                  voce("msg_conferma_link", "Conferma link/plico fornitore", "Su richiesta Switcho", sondrio),
@@ -783,7 +783,7 @@ async def messaggi_panoramica(admin: dict = Depends(require_admin)):
                  {"key": "social_cambiaora", "label": "Seguici su Instagram", "quando": f"Dopo 7 giorni, max {social['per_giorno']}/giorno, {'ACCESO' if social['attivo'] else 'SPENTO'}", "testo": social["msg_cambiaora"], "personalizzato": False}]
     enel_v = [{"key": "recensione_deborah", "label": "Recensione (numero Deborah)", "quando": "5 secondi dopo la privacy, clienti ENEL non Gravedona", "testo": enel["recensione_deborah"]},
               {"key": "recensione_gravedona", "label": "Recensione (Gravedona)", "quando": "Dal numero Gravedona ai suoi clienti ENEL", "testo": enel["recensione_gravedona"]},
-              {"key": "truffe", "label": "Attenzione alle truffe", "quando": f"{TRUFFE_DOPO_GIORNI} giorni dopo 'cambio effettuato', una volta per numero", "testo": enel["truffe"]}]
+              {"key": "truffe", "label": "Attenzione alle truffe", "quando": "10 minuti dopo la firma della privacy, una volta per numero", "testo": enel["truffe"]}]
     rs_keys = [("msg_privacy", "Privacy", "Col link privacy"), ("msg_pronto", "Pronto per il ritiro", "Riparazione → Pronto"), ("msg_promemoria", "Promemoria ritiro", "7 giorni dopo l'avviso"),
                ("msg_recensione", "Recensione", "5 secondi dopo la consegna"), ("msg_ricambio_arrivato", "Ricambio arrivato", "Quando segni il ricambio arrivato"),
                ("msg_vincolo", "Scadenza vincolo telefonia", "30 giorni prima"), ("msg_offerta_annuale", "Scadenza offerta annuale", "30 giorni prima"),
@@ -4036,7 +4036,7 @@ async def whatsapp_mappa_invii(user: dict = Depends(get_current_user)):
             {"flusso": "CambiaOra – recensione", "da": sess(sondrio), "a": "cliente", "testo": REVIEW_MSG},
             {"flusso": "ENEL – privacy", "da": sess(enel_sess), "a": "cliente", "testo": store_msg(s, "msg_privacy", nome="Mario")},
             {"flusso": "ENEL – recensione", "da": sess(enel_sess), "a": "cliente", "testo": msgs_enel["recensione_gravedona" if enel_sess == grav else "recensione_deborah"]},
-            {"flusso": "ENEL – avviso truffe (cron)", "da": sess(enel_sess), "a": "cliente", "testo": msgs_enel["truffe"]},
+            {"flusso": "ENEL – avviso truffe (10 min dopo firma privacy)", "da": sess(enel_sess), "a": "cliente", "testo": msgs_enel["truffe"]},
             {"flusso": "Riparazione – privacy", "da": sess(rip_sess), "a": "cliente", "testo": store_msg(s, "msg_privacy", nome="Mario")},
             {"flusso": "Riparazione – pronta in laboratorio (avviso al negozio)", "da": sess(LAB_SESSION if connessi.get(LAB_SESSION, {}).get("connessa") else rip_sess), "a": f"negozio {s['nome']} ({(s.get('telefono_avvisi') or s.get('telefono') or connessi.get(s['id'], {}).get('numero') or 'NESSUN NUMERO')})",
              "testo": f"Laboratorio: la riparazione N. RT… (dispositivo di Mario Rossi) è PRONTA. Passa a ritirarla dal laboratorio e portala in negozio {s['nome']}; poi metti lo stato 'Pronto da ritirare' per avvisare il cliente."},
@@ -4253,6 +4253,8 @@ async def invia_privacy_cliente(c: dict, queue_review: bool = True) -> dict:
         updates["privacy_registered_at"] = now.isoformat()
     if updates:
         await db.clients.update_one({"id": client_id}, {"$set": updates})
+    if registered or not wa_error:
+        await programma_truffe_dopo_privacy(c, sess)
     return {"status": "ok", "privacy_registered": registered, "registration_error": reg_error,
             "wa_error": wa_error, "review_scheduled_at": (now + timedelta(seconds=REVIEW_DELAY_SEC)).isoformat() if not wa_error else None}
 
@@ -4272,6 +4274,14 @@ async def process_whatsapp_queue():
     sent_count = 0
     for item in due:
         try:
+            if item.get("type") == "truffe":
+                await wa_send(item["phone"], item["message"], session=item.get("session", "default"), tipo="truffe", client_id=item.get("client_id", ""))
+                await db.whatsapp_queue.update_one({"id": item["id"]}, {"$set": {"sent": True, "sent_at": now}})
+                tel = _tel_norm(item["phone"])
+                ids = [x["id"] async for x in db.clients.find({"telefono": {"$nin": [None, ""]}}, {"_id": 0, "id": 1, "telefono": 1}) if _tel_norm(x["telefono"]) == tel]
+                await db.clients.update_many({"id": {"$in": ids}}, {"$set": {"truffe_msg_sent_at": now}})
+                sent_count += 1
+                continue
             await wa_send(item["phone"], item.get("message") or REVIEW_MSG, session=item.get("session", "default"),
                           tipo="recensione", client_id=item.get("client_id", ""), servizio_id=item.get("servizio_id", ""))
             await db.whatsapp_queue.update_one({"id": item["id"]}, {"$set": {"sent": True, "sent_at": now}})
@@ -5087,12 +5097,10 @@ async def messaggi_previsti(client_id: str, user: dict = Depends(get_current_use
     c = compute_dates(await get_scoped_client(client_id, user))
     today = date.today()
     items = []
-    if c.get("data_attivazione"):
-        att = date.fromisoformat(c["data_attivazione"])
-        d = att + timedelta(days=TRUFFE_DOPO_GIORNI)
-        items.append({"tipo": "truffe", "label": "Attenzione truffe", "data": d.isoformat(),
-                      "inviato_il": c.get("truffe_msg_sent_at"),
-                      "stato": "inviato" if c.get("truffe_msg_sent_at") else ("saltato" if (today - att).days > TRUFFE_FINESTRA_GIORNI else "previsto")})
+    coda_truffe = await db.whatsapp_queue.find_one({"type": "truffe", "client_id": client_id, "sent": False}, {"_id": 0, "send_after": 1})
+    items.append({"tipo": "truffe", "label": "Attenzione truffe (10 min dopo firma privacy)", "data": (coda_truffe or {}).get("send_after") or c.get("truffe_msg_sent_at") or None,
+                  "inviato_il": c.get("truffe_msg_sent_at"),
+                  "stato": "inviato" if c.get("truffe_msg_sent_at") else ("previsto" if coda_truffe else ("in attesa firma privacy" if not c.get("privacy_firmata") else "non programmato"))})
     if c.get("data_scadenza"):
         scad = date.fromisoformat(c["data_scadenza"])
         d = scad - timedelta(days=RINNOVO_PREAVVISO_GIORNI)
@@ -5745,7 +5753,33 @@ def _tel_norm(t: str) -> str:
     return d[-10:] if len(d) >= 10 else d
 
 
+TRUFFE_DOPO_FIRMA_SEC = 10 * 60
+
+
+async def programma_truffe_dopo_privacy(c: dict, sess: str) -> bool:
+    """Anti-truffa: parte 10 minuti dopo la firma della privacy, una sola volta per numero (mai in blocco: così WhatsApp non blocca i profili)."""
+    tel = _tel_norm(c.get("telefono") or "")
+    if not tel or c.get("truffe_msg_sent_at"):
+        return False
+    if await db.clients.find_one({"truffe_msg_sent_at": {"$nin": [None]}, "telefono": {"$regex": tel[-9:] + r"\D*$"}}, {"_id": 1}):
+        return False
+    if await db.whatsapp_queue.find_one({"type": "truffe", "sent": False, "phone": {"$regex": tel[-9:] + r"\D*$"}}, {"_id": 1}):
+        return False
+    store = await db.stores.find_one({"id": c.get("venditore_id")}, {"_id": 0})
+    msg = (await messaggi_enel())["truffe"] if is_enel(c) else store_msg(store, "msg_truffe", nome=c.get("nome", ""), cognome=c.get("cognome", ""))
+    now = datetime.now(timezone.utc)
+    await db.whatsapp_queue.insert_one({"id": str(uuid.uuid4()), "client_id": c["id"], "phone": c["telefono"], "type": "truffe", "message": msg, "session": sess,
+                                        "send_after": (now + timedelta(seconds=TRUFFE_DOPO_FIRMA_SEC)).isoformat(), "sent": False, "created_at": now.isoformat()})
+    programma_svuota_coda()
+    return True
+
+
 async def invia_avvisi_truffe() -> dict:
+    """DISATTIVATO (2/12): l'anti-truffa non parte più in blocco dopo 'cambio effettuato' ma 10 minuti dopo la firma privacy (programma_truffe_dopo_privacy)."""
+    return {"report": [], "disabilitato": "anti-truffa ora parte 10 minuti dopo la firma della privacy"}
+
+
+async def _invia_avvisi_truffe_vecchio() -> dict:
     """Anti-truffa: 2 giorni dopo che il contratto (CambiaOra o ENEL) è passato a 'cambio effettuato', una sola volta per numero di telefono."""
     clients = await db.clients.find({"lavorazione": "cambio_effettuato", "telefono": {"$nin": [None, ""]}, "truffe_msg_sent_at": {"$in": [None]}}, {"_id": 0}).to_list(20000)
     gia = {_tel_norm(c["telefono"]) async for c in db.clients.find({"truffe_msg_sent_at": {"$nin": [None]}, "telefono": {"$nin": [None, ""]}}, {"_id": 0, "telefono": 1})}
@@ -5973,6 +6007,8 @@ async def whatsapp_privacy_servizio(servizio_id: str, user: dict = Depends(get_c
         await db.servizi.update_one({"id": servizio_id}, {"$set": updates})
         await db.clients.update_one({"id": svc["client_id"]},
                                     {"$set": {"privacy_firmata": True}} if registered else {"$set": {}})
+    if registered or not wa_error:
+        await programma_truffe_dopo_privacy(client_doc, await wa_session_servizio(svc))
     return {"status": "ok", "privacy_registered": registered, "registration_error": reg_error,
             "wa_error": wa_error, "review_queued": review_queued}
 
