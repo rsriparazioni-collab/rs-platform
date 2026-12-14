@@ -78,7 +78,7 @@ async function initSession(sessionId) {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
       // 405/428 = WhatsApp rifiuta l'handshake (versione client vecchia o troppe riconnessioni): attesa crescente, non martelliamo i server
-      const n = (RIFIUTI[sessionId] = statusCode === 405 || statusCode === 428 ? (RIFIUTI[sessionId] || 0) + 1 : 0);
+      const n = (RIFIUTI[sessionId] = statusCode === 405 || statusCode === 428 || statusCode === 440 ? (RIFIUTI[sessionId] || 0) + 1 : 0);
       const attesa = n === 0 ? 5000 : Math.min(10 * 60 * 1000, 15000 * Math.pow(2, n - 1));
       console.log(`[${sessionId}] Connessione chiusa (${statusCode}), riconnessione:`, shouldReconnect, `tra ${Math.round(attesa / 1000)} s`);
       delete sessions[sessionId];
@@ -208,7 +208,7 @@ setInterval(() => {
   }
 }, 2 * 60 * 1000);
 
-const VERSIONE = '2026-12-01c';
+const VERSIONE = '2026-12-14a';
 // Ultime 300 righe di log in memoria, leggibili da /logs (così il gestionale può diagnosticare senza aprire Railway)
 const LOG_RING = [];
 for (const lvl of ['log', 'error', 'warn']) {
