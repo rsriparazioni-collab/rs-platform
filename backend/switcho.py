@@ -726,11 +726,39 @@ async def chiudi_per_pratica(client_id: str, nuovo_stato: str, da: str = "") -> 
     return res.modified_count
 
 
+_GRUPPO_SESS_CACHE: dict = {}
+
+
+async def _sessione_per_gruppo(jid: str, preferita: str | None) -> str:
+    """Numero da usare per scrivere nel gruppo: deve essere collegato ED essere membro del gruppo (altrimenti WhatsApp risponde 'forbidden')."""
+    import time
+    cache = _GRUPPO_SESS_CACHE.get(jid)
+    if cache and time.time() - cache["at"] < 600:
+        return cache["sess"]
+    try:
+        async with httpx.AsyncClient(timeout=10) as http_client:
+            st = (await http_client.get(f"{_d['WA_SERVICE']}/status", headers=_d["wa_headers"]())).json()
+            connesse = [s["session"] for s in st.get("sessions", []) if s.get("connected")]
+            ordine = ([preferita] if preferita in connesse else []) + [s for s in connesse if s != preferita]
+            for sid in ordine:
+                try:
+                    g = (await http_client.get(f"{_d['WA_SERVICE']}/groups", params={"session": sid}, headers=_d["wa_headers"]())).json()
+                except Exception:
+                    continue
+                if any(x.get("id") == jid for x in g.get("groups", [])):
+                    _GRUPPO_SESS_CACHE[jid] = {"at": time.time(), "sess": sid}
+                    return sid
+    except Exception:
+        pass
+    return preferita or "default"
+
+
 async def _invia_gruppo(testo: str, media: list | None = None) -> dict:
     c = await cfg()
     if not c.get("gruppo_jid"):
         raise HTTPException(status_code=400, detail="ID gruppo Switcho non configurato (Impostazioni Switcho)")
-    sess = c.get("session_risposta") or await _d["store_id_by_name"]("Sondrio") or "default"
+    preferita = c.get("session_risposta") or await _d["store_id_by_name"]("Sondrio") or None
+    sess = await _sessione_per_gruppo(c["gruppo_jid"], preferita)
     payload = {"phone": c["gruppo_jid"], "message": testo, "session": sess}
     if media:
         payload["media"] = media
@@ -742,6 +770,9 @@ async def _invia_gruppo(testo: str, media: list | None = None) -> dict:
         raise HTTPException(status_code=502, detail=f"Servizio WhatsApp non raggiungibile: {e}")
     ok = resp.status_code == 200 and bool(data.get("success"))
     err = None if ok else (data.get("error") or {413: "Allegati troppo grandi per il microservizio WhatsApp: aggiorna service.js su Railway (limite 40 MB)", 404: "Il microservizio WhatsApp su Railway è vecchio: aggiorna service.js"}.get(resp.status_code) or f"Invio fallito (HTTP {resp.status_code})")
+    if not ok and "forbidden" in str(err).lower():
+        _GRUPPO_SESS_CACHE.pop(c["gruppo_jid"], None)
+        err = f"Il numero '{sess}' non è membro del gruppo Switcho (forbidden): aggiungilo al gruppo o imposta un altro numero in Impostazioni Switcho"
     await _d["db"].wa_log.insert_one({"id": str(uuid.uuid4()), "phone": c["gruppo_jid"], "session": sess, "message": testo[:1000], "tipo": "switcho_gruppo",
                                       "at": _now().isoformat(), "ok": ok, "error": err, "media": len(media or [])})
     if not ok:
